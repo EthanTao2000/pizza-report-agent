@@ -52,7 +52,7 @@ if [[ "${CHECK_ANS:-N}" =~ ^[Yy]$ ]]; then
 fi
 
 echo ""
-echo "正在生成 ${PERIOD} 经营报表（Excel + PDF + 网页仪表盘）..."
+echo "正在生成 ${PERIOD} 经营报表（Excel + PDF + 网页仪表盘 + PWA）..."
 echo ""
 
 if .venv/bin/python run.py "$PERIOD" "${CHECK_FLAG[@]}"; then

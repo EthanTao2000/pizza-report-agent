@@ -1,6 +1,7 @@
-# 敏感账本与生成的经营报表（严禁上传到 GitHub）
+# 敏感账本与生成的经营报表（严禁上传到 GitHub main 分支）
 data/
 output/
+pwa/
 
 # Python 虚拟环境与缓存
 .venv/

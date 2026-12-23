@@ -20,9 +20,10 @@ from agent.report_excel import build as build_excel
 from agent.report_excel import build_year as build_year_excel
 from agent.report_html import build_html
 from agent.report_pdf import build_pdf, build_year_pdf
+from agent.report_pwa import build_pwa
 
 ROOT = Path(__file__).parent
-ALL_FORMATS = ("excel", "pdf", "html")
+ALL_FORMATS = ("excel", "pdf", "html", "pwa")
 
 
 def main():
@@ -31,14 +32,14 @@ def main():
     ap.add_argument("--check", action="store_true", help="附加与手工利润表的核对")
     ap.add_argument(
         "--format",
-        default="excel,pdf,html",
-        help="输出格式，逗号分隔：excel,pdf,html（默认全部生成）",
+        default="excel,pdf,html,pwa",
+        help="输出格式，逗号分隔：excel,pdf,html,pwa（默认全部生成）",
     )
     args = ap.parse_args()
     formats = [f.strip().lower() for f in args.format.split(",") if f.strip()]
     invalid = [f for f in formats if f not in ALL_FORMATS]
     if invalid:
-        ap.error(f"不支持的格式：{', '.join(invalid)}（可选：excel, pdf, html）")
+        ap.error(f"不支持的格式：{', '.join(invalid)}（可选：excel, pdf, html, pwa）")
 
     is_year = bool(re.match(r"^\d{4}$", args.period))
     is_month = bool(re.match(r"^\d{4}-\d{2}$", args.period))
@@ -78,6 +79,11 @@ def main():
             build_year_pdf(eng, year, yr_months, out_pdf)
             print(f"已生成 PDF  ：{out_pdf}")
 
+        if "pwa" in formats:
+            out_pwa = ROOT / "pwa"
+            build_pwa(eng, latest, out_pwa, rec, default_key=f"{year}-ALL")
+            print(f"已更新 PWA  ：{out_pwa}")
+
         print(
             f"{snap['period_label']}（{snap['period_range']}）｜营业额 {snap['revenue_total']:,.0f}｜"
             f"毛利率 {snap['gross_margin']:.1%}｜净利润 {snap['net']:,.0f}｜净利率 {snap['net_margin']:.1%}"
@@ -110,6 +116,11 @@ def main():
         out_pdf = Path(f"{prefix}经营月报.pdf")
         build_pdf(eng, args.period, out_pdf)
         print(f"已生成 PDF  ：{out_pdf}")
+
+    if "pwa" in formats:
+        out_pwa = ROOT / "pwa"
+        build_pwa(eng, args.period, out_pwa, rec)
+        print(f"已更新 PWA  ：{out_pwa}")
 
     print(
         f"营业额 {res['revenue_total']:,.0f}｜毛利率 {res['gross_margin']:.1%}｜"

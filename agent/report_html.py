@@ -8,14 +8,13 @@ from pathlib import Path
 from .report_data import build_month_snapshot, build_year_snapshot, list_pl_months
 
 
-def build_html(
+def build_payload(
     engine,
     key: str,
-    out_path: Path,
     reconcile_rows=None,
     default_key: str | None = None,
 ) -> dict:
-    """生成交互式 HTML 仪表盘，自动打包截至目标月的跨年全部月份及各年度合计。"""
+    """构建跨年全部月份及各年度合计的仪表盘数据包。"""
     cfg = engine.cfg
     avail_months = list_pl_months(engine, max_month=key)
     if key not in avail_months and engine.wb.revenue.get(key):
@@ -32,7 +31,7 @@ def build_html(
         year_keys.append({"key": yk, "year": yr, "label": f"{yr}年度"})
 
     init_key = default_key if (default_key and default_key in snapshots) else key
-    payload = {
+    return {
         "store_name": cfg["store_name"],
         "default_key": init_key,
         "latest_month": avail_months[-1] if avail_months else key,
@@ -42,10 +41,21 @@ def build_html(
         "reconcile": reconcile_rows or [],
         "generated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
     }
+
+
+def build_html(
+    engine,
+    key: str,
+    out_path: Path,
+    reconcile_rows=None,
+    default_key: str | None = None,
+) -> dict:
+    """生成交互式 HTML 仪表盘，自动打包截至目标月的跨年全部月份及各年度合计。"""
+    payload = build_payload(engine, key, reconcile_rows, default_key)
     data_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
 
-    init_snap = snapshots[init_key]
-    page_title = f"{cfg['store_name']} {init_snap['period_label']} 经营仪表盘"
+    init_snap = payload["snapshots"][payload["default_key"]]
+    page_title = f"{payload['store_name']} {init_snap['period_label']} 经营仪表盘"
     html = _TEMPLATE.replace("__TITLE__", page_title).replace("__DATA_JSON__", data_json)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
