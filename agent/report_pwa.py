@@ -1,26 +1,23 @@
 """生成标准 PWA（Progressive Web App）经营报告站点。
 
-输出目录结构（默认项目根目录下的 pwa/）：
-  pwa/
-  ├── index.html              # 移动端 & 桌面端自适应 PWA 主页面
-  ├── data.json               # 独立经营数据包（网络优先 + 离线缓存）
-  ├── manifest.webmanifest    # Web App Manifest（名称、图标、standalone）
-  ├── sw.js                   # Service Worker（应用壳缓存 + 数据离线可用）
-  ├── _headers                # Cloudflare Pages / Netlify 缓存策略
-  ├── .nojekyll               # GitHub Pages 静态托管标记
-  └── icons/
-      ├── icon.svg
-      ├── icon-192.png
-      ├── icon-512.png
-      ├── icon-maskable-512.png
-      └── apple-touch-icon.png
+支持可选的端到端 AES-256-GCM 数据加密（当检测到环境变量 PIZZA_PWA_PASSCODE
+或项目根目录存在 .pwa_passcode 文件时自动启用）：
+  - 加密模式：只输出密文 data.enc.json（删除明文 data.json），浏览器端通过
+    Web Crypto API（PBKDF2-SHA256 + AES-256-GCM）输入口令本地解密。
+  - 明文模式：输出 data.json（适合纯本机预览）。
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from .report_html import _TEMPLATE, build_payload
 
@@ -32,6 +29,49 @@ ICON_FILES = (
     "icon-maskable-512.png",
     "apple-touch-icon.png",
 )
+PBKDF2_ITERATIONS = 200_000
+
+
+def resolve_passcode(root_dir: Path, passcode: str | None = None) -> str | None:
+    """按优先级解析 PWA 访问口令：显式参数 > 环境变量 > .pwa_passcode 文件。"""
+    if passcode and passcode.strip():
+        return passcode.strip()
+    env_code = os.environ.get("PIZZA_PWA_PASSCODE", "").strip()
+    if env_code:
+        return env_code
+    code_file = root_dir / ".pwa_passcode"
+    if code_file.exists():
+        txt = code_file.read_text(encoding="utf-8").strip()
+        if txt:
+            return txt
+    return None
+
+
+def encrypt_payload(plaintext: str, passcode: str, meta: dict) -> dict:
+    """使用 PBKDF2-HMAC-SHA256 + AES-256-GCM 加密 JSON 明文，与浏览器 Web Crypto API 完全互通。"""
+    salt = os.urandom(16)
+    iv = os.urandom(12)
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=salt,
+        iterations=PBKDF2_ITERATIONS,
+    )
+    key = kdf.derive(passcode.encode("utf-8"))
+    ct = AESGCM(key).encrypt(iv, plaintext.encode("utf-8"), None)
+    return {
+        "encrypted": True,
+        "v": 1,
+        "alg": "AES-256-GCM",
+        "kdf": "PBKDF2-SHA256",
+        "iter": PBKDF2_ITERATIONS,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "iv": base64.b64encode(iv).decode("ascii"),
+        "ct": base64.b64encode(ct).decode("ascii"),
+        "store_name": meta["store_name"],
+        "latest_month": meta["latest_month"],
+        "generated_at": meta["generated_at"],
+    }
 
 
 def build_pwa(
@@ -40,12 +80,17 @@ def build_pwa(
     out_dir: Path,
     reconcile_rows=None,
     default_key: str | None = None,
+    passcode: str | None = None,
 ) -> dict:
     """生成完整的静态 PWA 站点，可直接本地预览或部署到任意 HTTPS 托管平台。"""
     payload = build_payload(engine, key, reconcile_rows, default_key)
     data_str = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     version_hash = hashlib.sha256(data_str.encode("utf-8")).hexdigest()[:8]
     cache_version = f"pizza-pwa-{payload['latest_month']}-{version_hash}"
+
+    active_passcode = resolve_passcode(out_dir.parent, passcode)
+    is_encrypted = bool(active_passcode)
+    data_filename = "data.enc.json" if is_encrypted else "data.json"
 
     out_dir.mkdir(parents=True, exist_ok=True)
     icons_dir = out_dir / "icons"
@@ -57,8 +102,29 @@ def build_pwa(
         if src.exists():
             shutil.copy2(src, icons_dir / fname)
 
-    # 2. 写入独立数据包 data.json
-    (out_dir / "data.json").write_text(data_str, encoding="utf-8")
+    # 2. 写入数据包（加密模式下删除明文 data.json，确保零明文残留）
+    plain_file = out_dir / "data.json"
+    enc_file = out_dir / "data.enc.json"
+    if is_encrypted:
+        enc_obj = encrypt_payload(
+            data_str,
+            active_passcode,
+            {
+                "store_name": payload["store_name"],
+                "latest_month": payload["latest_month"],
+                "generated_at": payload["generated_at"],
+            },
+        )
+        enc_file.write_text(
+            json.dumps(enc_obj, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        if plain_file.exists():
+            plain_file.unlink()
+    else:
+        plain_file.write_text(data_str, encoding="utf-8")
+        if enc_file.exists():
+            enc_file.unlink()
 
     # 3. 写入 manifest.webmanifest
     store_name = payload["store_name"]
@@ -101,23 +167,39 @@ def build_pwa(
     )
 
     # 4. 写入 Service Worker (sw.js)
-    sw_code = _SW_TEMPLATE.replace("__CACHE_VERSION__", cache_version)
+    sw_code = (
+        _SW_TEMPLATE.replace("__CACHE_VERSION__", cache_version)
+        .replace("__DATA_FILE__", f"./{data_filename}")
+    )
     (out_dir / "sw.js").write_text(sw_code, encoding="utf-8")
 
     # 5. 生成 PWA 增强版 index.html
     init_snap = payload["snapshots"][payload["default_key"]]
     page_title = f"{store_name} · 经营分析报告"
-    index_html = _build_pwa_html(page_title, store_name, cache_version)
+    index_html = _build_pwa_html(
+        page_title=page_title,
+        store_name=store_name,
+        cache_version=cache_version,
+        data_filename=data_filename,
+        is_encrypted=is_encrypted,
+    )
     (out_dir / "index.html").write_text(index_html, encoding="utf-8")
 
     # 6. 静态托管辅助配置（Cloudflare Pages / Netlify / GitHub Pages）
     (out_dir / "_headers").write_text(_HEADERS_CONTENT, encoding="utf-8")
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
 
+    init_snap["_pwa_encrypted"] = is_encrypted
     return init_snap
 
 
-def _build_pwa_html(page_title: str, store_name: str, cache_version: str) -> str:
+def _build_pwa_html(
+    page_title: str,
+    store_name: str,
+    cache_version: str,
+    data_filename: str,
+    is_encrypted: bool,
+) -> str:
     html = _TEMPLATE.replace("__TITLE__", page_title)
 
     # 1) 增强 viewport 与 PWA / iOS 元标签
@@ -138,34 +220,42 @@ def _build_pwa_html(page_title: str, store_name: str, cache_version: str) -> str
     assert old_vp in html, "未找到 viewport 标签"
     html = html.replace(old_vp, new_head_tags, 1)
 
-    # 2) 注入 PWA 移动端原生体验与状态横幅样式
+    # 2) 注入 PWA 移动端原生体验、锁屏解锁界面与状态横幅样式
     assert "</style>" in html, "未找到 </style>"
     html = html.replace("</style>", _PWA_CSS + "\n</style>", 1)
 
-    # 3) 在顶部控制栏加入“安装应用”按钮
+    # 3) 在顶部控制栏加入“锁定”与“安装应用”按钮
     print_btn_anchor = '<button class="btn-print" onclick="window.print()">'
-    install_btn = (
+    extra_btns = (
+        '<button class="btn-lock" id="btn-pwa-lock" style="display:none" title="锁定报表并清除本机记住的口令">'
+        '<svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/>'
+        '<path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
+        '<span>锁定</span></button>\n            '
         '<button class="btn-install" id="btn-pwa-install" style="display:none" title="安装到手机桌面或电脑应用">'
         '<svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
         '<polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'
         '<span>安装应用</span></button>\n            '
     )
     assert print_btn_anchor in html, "未找到打印按钮锚点"
-    html = html.replace(print_btn_anchor, install_btn + print_btn_anchor, 1)
+    html = html.replace(print_btn_anchor, extra_btns + print_btn_anchor, 1)
 
-    # 4) 在 <body> 末尾注入：加载遮罩、移动端底部 Tab 栏、iOS 安装提示条、更新/离线 Toast
+    # 4) 在 <body> 末尾注入：加载遮罩、安全解锁界面、移动端底部 Tab 栏、iOS 安装提示条、更新 Toast
     script_anchor = "<script>\nconst DATA = __DATA_JSON__;\nlet currentKey = DATA.default_key;"
     assert script_anchor in html, "未找到脚本入口锚点"
+    pwa_config = (
+        f"let DATA = null;\n"
+        f"let currentKey = \"\";\n"
+        f"const PWA_VERSION = {json.dumps(cache_version)};\n"
+        f"const DATA_FILE = {json.dumps('./' + data_filename)};\n"
+        f"const DATA_ENCRYPTED = {'true' if is_encrypted else 'false'};"
+    )
     html = html.replace(
         script_anchor,
-        _PWA_DOM
-        + "\n<script>\nlet DATA = null;\nlet currentKey = \"\";\nconst PWA_VERSION = "
-        + json.dumps(cache_version)
-        + ";",
+        _PWA_DOM.replace("__STORE_NAME__", store_name) + "\n<script>\n" + pwa_config,
         1,
     )
 
-    # 5) 将同步 init() 替换为异步加载 data.json 的 bootPWA()
+    # 5) 将同步 init() 替换为异步加载/解密的 bootPWA()
     init_anchor = "\ninit();\n</script>"
     assert init_anchor in html, "未找到 init() 调用"
     html = html.replace(init_anchor, "\n" + _PWA_JS + "\nbootPWA();\n</script>", 1)
@@ -177,6 +267,8 @@ _HEADERS_CONTENT = """/sw.js
   Cache-Control: no-cache, no-store, must-revalidate
 /data.json
   Cache-Control: no-cache, must-revalidate
+/data.enc.json
+  Cache-Control: no-cache, must-revalidate
 /manifest.webmanifest
   Content-Type: application/manifest+json; charset=utf-8
   Cache-Control: no-cache
@@ -185,11 +277,12 @@ _HEADERS_CONTENT = """/sw.js
 
 _SW_TEMPLATE = r"""/* 至尊比萨经营报告 PWA Service Worker */
 const CACHE_NAME = "__CACHE_VERSION__";
+const DATA_FILE = "__DATA_FILE__";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./data.json",
+  DATA_FILE,
   "./icons/icon.svg",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
@@ -223,8 +316,8 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // 1) data.json 与页面导航：网络优先（确保有新月报时第一时间更新，断网秒回缓存）
-  if (url.pathname.endsWith("/data.json") || req.mode === "navigate") {
+  // 1) 数据文件与页面导航：网络优先（有新月报时第一时间更新，断网秒回缓存）
+  if (url.pathname.endsWith("/data.json") || url.pathname.endsWith("/data.enc.json") || req.mode === "navigate") {
     event.respondWith(
       fetch(req)
         .then((res) => {
@@ -261,7 +354,7 @@ self.addEventListener("fetch", (event) => {
 
 
 _PWA_CSS = r"""
-  /* ===== PWA 安装按钮、离线状态、移动端底部导航栏 ===== */
+  /* ===== PWA 安装按钮、安全锁屏、离线状态、移动端底部导航栏 ===== */
   html, body {
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior-y: none;
@@ -275,6 +368,82 @@ _PWA_CSS = r"""
   }
   .btn-install svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
   .btn-install:hover { background: var(--brand-dark); border-color: var(--brand-dark); }
+
+  .btn-lock {
+    display: inline-flex; align-items: center; gap: 5px;
+    border: 1px solid var(--border); background: #fff; color: #4B5563;
+    padding: 0 11px; height: 36px; border-radius: 9px;
+    font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s;
+    white-space: nowrap;
+  }
+  .btn-lock svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .btn-lock:hover { border-color: var(--brand); color: var(--brand); background: #FFFDFD; }
+
+  /* 安全口令锁屏 */
+  .pwa-lock-screen {
+    position: fixed; inset: 0; z-index: 95;
+    background: linear-gradient(160deg, #F8F9FB 0%, #F1F3F7 100%);
+    display: none; align-items: center; justify-content: center;
+    padding: 20px;
+  }
+  .pwa-lock-screen.show { display: flex; }
+  .pwa-lock-card {
+    width: 100%; max-width: 390px;
+    background: #FFFFFF; border: 1px solid var(--border);
+    border-radius: 18px; padding: 28px 24px 24px;
+    box-shadow: 0 14px 36px rgba(15, 23, 42, .10);
+    text-align: center;
+  }
+  .pwa-lock-logo {
+    width: 68px; height: 68px; margin: 0 auto 14px;
+    border-radius: 16px; overflow: hidden;
+    box-shadow: 0 6px 18px rgba(192, 57, 43, .22);
+  }
+  .pwa-lock-logo img { width: 100%; height: 100%; display: block; }
+  .pwa-lock-title { font-size: 19px; font-weight: 800; color: var(--text); margin-bottom: 5px; }
+  .pwa-lock-sub { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin-bottom: 18px; }
+  .pwa-lock-meta {
+    display: inline-block; font-size: 11.5px; font-weight: 600;
+    color: var(--brand); background: var(--brand-soft);
+    padding: 3px 10px; border-radius: 99px; margin-bottom: 16px;
+  }
+  .pwa-pass-wrap { position: relative; margin-bottom: 12px; }
+  .pwa-pass-input {
+    width: 100%; height: 46px; border: 1.5px solid var(--border);
+    border-radius: 11px; padding: 0 44px 0 14px;
+    font-size: 16px; color: var(--text); outline: none;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .pwa-pass-input:focus {
+    border-color: var(--brand);
+    box-shadow: 0 0 0 3px rgba(192, 57, 43, .12);
+  }
+  .pwa-pass-toggle {
+    position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+    border: none; background: transparent; color: #6B7280;
+    width: 30px; height: 30px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .pwa-pass-toggle svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .pwa-remember-row {
+    display: flex; align-items: center; justify-content: flex-start; gap: 8px;
+    font-size: 13px; color: #4B5563; margin-bottom: 16px; cursor: pointer; user-select: none;
+  }
+  .pwa-remember-row input { width: 16px; height: 16px; accent-color: var(--brand); }
+  .pwa-unlock-btn {
+    width: 100%; height: 46px; border: none; border-radius: 11px;
+    background: var(--brand); color: #fff; font-size: 15px; font-weight: 700;
+    cursor: pointer; transition: background .15s;
+  }
+  .pwa-unlock-btn:hover { background: var(--brand-dark); }
+  .pwa-unlock-btn:disabled { opacity: .65; cursor: wait; }
+  .pwa-lock-err {
+    margin-top: 11px; min-height: 18px;
+    font-size: 12.5px; font-weight: 600; color: var(--brand);
+  }
+  .pwa-lock-foot {
+    margin-top: 14px; font-size: 11.5px; color: #9CA3AF; line-height: 1.5;
+  }
 
   .pwa-offline-banner {
     display: none;
@@ -399,7 +568,7 @@ _PWA_CSS = r"""
     .date-switcher { flex: 1; justify-content: space-between; }
     select.month-select { flex: 1; text-align: center; height: 38px; font-size: 14px; }
     .step-btn { width: 38px; height: 38px; }
-    .btn-year, .btn-install { height: 38px; padding: 0 11px; font-size: 12.5px; }
+    .btn-year, .btn-install, .btn-lock { height: 38px; padding: 0 11px; font-size: 12.5px; }
     .kpi-card { padding: 9px 11px; }
     .kpi-value { font-size: 18px; }
     .card { padding: 14px 14px; }
@@ -407,7 +576,7 @@ _PWA_CSS = r"""
   }
 
   @media print {
-    .mobile-bottom-nav, .pwa-toast, .pwa-ios-tip, .pwa-offline-banner, .btn-install, .pwa-loading {
+    .mobile-bottom-nav, .pwa-toast, .pwa-ios-tip, .pwa-offline-banner, .btn-install, .btn-lock, .pwa-loading, .pwa-lock-screen {
       display: none !important;
     }
   }
@@ -418,7 +587,34 @@ _PWA_DOM = r"""
 <!-- PWA 首次加载状态 -->
 <div class="pwa-loading" id="pwa-loading">
   <div class="pwa-spinner"></div>
-  <div style="font-size:13.5px;color:#4B5563;font-weight:600;">正在加载至尊比萨经营数据...</div>
+  <div style="font-size:13.5px;color:#4B5563;font-weight:600;">正在加载__STORE_NAME__经营数据...</div>
+</div>
+
+<!-- 端到端加密口令解锁屏 -->
+<div class="pwa-lock-screen" id="pwa-lock-screen">
+  <div class="pwa-lock-card">
+    <div class="pwa-lock-logo">
+      <img src="./icons/icon-192.png" alt="__STORE_NAME__" />
+    </div>
+    <div class="pwa-lock-title">__STORE_NAME__ · 经营报告</div>
+    <div class="pwa-lock-meta" id="pwa-lock-meta">AES-256 端到端加密保护</div>
+    <div class="pwa-lock-sub">请输入访问口令，数据仅在您的设备本地解密，不会上传任何密码。</div>
+    <form id="pwa-unlock-form">
+      <div class="pwa-pass-wrap">
+        <input type="password" class="pwa-pass-input" id="pwa-pass-input" placeholder="请输入访问口令" autocomplete="current-password" required />
+        <button type="button" class="pwa-pass-toggle" id="pwa-pass-toggle" aria-label="显示或隐藏口令">
+          <svg viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+      <label class="pwa-remember-row">
+        <input type="checkbox" id="pwa-remember-chk" checked />
+        <span>在此设备记住口令（下次打开免输）</span>
+      </label>
+      <button type="submit" class="pwa-unlock-btn" id="pwa-unlock-btn">解锁查看报表</button>
+      <div class="pwa-lock-err" id="pwa-lock-err"></div>
+    </form>
+    <div class="pwa-lock-foot">如需修改口令，请在电脑端运行「设置PWA密码.command」并重新发布。</div>
+  </div>
 </div>
 
 <!-- 离线提示横幅 -->
@@ -461,10 +657,51 @@ _PWA_DOM = r"""
 
 
 _PWA_JS = r"""
-const STORAGE_DATA_KEY = "pizza_pwa_cached_data_v1";
+const STORAGE_DATA_KEY = "pizza_pwa_cached_raw_v2";
+const STORAGE_PASS_KEY = "pizza_pwa_saved_pass_v1";
 const STORAGE_STATE_KEY = "pizza_pwa_state_v1";
 const STORAGE_IOS_TIP_KEY = "pizza_pwa_ios_tip_dismissed_v1";
 let deferredInstallPrompt = null;
+let pwaBooted = false;
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function decryptEnvelope(env, passcode) {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error("INSECURE_CONTEXT");
+  }
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(passcode),
+    { name: "PBKDF2" },
+    false,
+    ["deriveKey"]
+  );
+  const aesKey = await crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt: b64ToBytes(env.salt),
+      iterations: env.iter || 200000,
+      hash: "SHA-256"
+    },
+    baseKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["decrypt"]
+  );
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: b64ToBytes(env.iv) },
+    aesKey,
+    b64ToBytes(env.ct)
+  );
+  return JSON.parse(new TextDecoder().decode(plainBuf));
+}
 
 function switchTab(tab) {
   currentTab = tab;
@@ -501,7 +738,6 @@ function loadPwaState(latestMonth) {
     const raw = localStorage.getItem(STORAGE_STATE_KEY);
     if (!raw) return null;
     const st = JSON.parse(raw);
-    // 如果发布了新月份报告，则自动切换到最新月份
     if (st.latest_month && st.latest_month !== latestMonth) return null;
     return st;
   } catch (e) {
@@ -510,11 +746,9 @@ function loadPwaState(latestMonth) {
 }
 
 function setupPwaUX() {
-  // 1. 移动端底部导航栏联动
   document.querySelectorAll("#mobile-bottom-nav .mob-tab").forEach(btn => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
-  // 让桌面侧边栏也走统一 switchTab（保持状态同步）
   document.querySelectorAll("#nav-tabs .nav-item").forEach(btn => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
@@ -523,14 +757,24 @@ function setupPwaUX() {
     if (mRec) mRec.style.display = "flex";
   }
 
-  // 2. 监听周期切换并持久化
   const origSetPeriod = setPeriod;
   setPeriod = function(key) {
     origSetPeriod(key);
     savePwaState();
   };
 
-  // 3. 在线/离线状态提示
+  // 加密模式下显示「锁定」按钮
+  if (DATA_ENCRYPTED) {
+    const lockBtn = document.getElementById("btn-pwa-lock");
+    if (lockBtn) {
+      lockBtn.style.display = "inline-flex";
+      lockBtn.addEventListener("click", () => {
+        try { localStorage.removeItem(STORAGE_PASS_KEY); } catch (e) {}
+        window.location.reload();
+      });
+    }
+  }
+
   const offlineBanner = document.getElementById("pwa-offline-banner");
   const sfDot = document.querySelector(".sidebar-footer .sf-dot");
   const updateOnlineStatus = () => {
@@ -542,11 +786,9 @@ function setupPwaUX() {
   window.addEventListener("offline", updateOnlineStatus);
   updateOnlineStatus();
 
-  // 4. 更新页脚文案
   document.getElementById("footer-txt").textContent =
-    `${DATA.store_name} · 报表 Agent 生成于 ${DATA.generated_at} · PWA 离线应用版`;
+    `${DATA.store_name} · 报表 Agent 生成于 ${DATA.generated_at} · ${DATA_ENCRYPTED ? "AES-256 加密" : ""} PWA 离线应用版`;
 
-  // 5. Chrome / Edge / Android 安装引导
   const installBtn = document.getElementById("btn-pwa-install");
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
@@ -566,7 +808,6 @@ function setupPwaUX() {
     if (installBtn) installBtn.style.display = "none";
   });
 
-  // 6. iOS Safari 轻量安装提示（仅在未安装且未关闭过时显示）
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
   const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
   if (isIOS && !isStandalone) {
@@ -613,54 +854,139 @@ function registerServiceWorker() {
   }).catch(() => {});
 }
 
-async function bootPWA() {
-  const loader = document.getElementById("pwa-loading");
-
-  if (location.protocol === "file:") {
-    loader.innerHTML = `<div class="pwa-err-card">
-      <h3>请通过本地服务或网址打开 PWA</h3>
-      <p>浏览器出于安全限制，不允许直接双击本地 HTML 文件加载 <code>data.json</code> 与离线服务。</p>
-      <p style="margin-top:8px;">请双击项目目录中的 <strong>「启动PWA预览.command」</strong> 在本机打开，或将 <code>pwa/</code> 文件夹部署到 Cloudflare Pages / Vercel / GitHub Pages 等 HTTPS 空间后用手机访问安装。</p>
-    </div>`;
-    return;
-  }
-
-  let loaded = null;
-  try {
-    const res = await fetch("./data.json", { cache: "no-cache" });
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    loaded = await res.json();
-    try { localStorage.setItem(STORAGE_DATA_KEY, JSON.stringify(loaded)); } catch (e) {}
-  } catch (err) {
-    try {
-      const cached = localStorage.getItem(STORAGE_DATA_KEY);
-      if (cached) loaded = JSON.parse(cached);
-    } catch (e) {}
-  }
-
-  if (!loaded || !loaded.snapshots) {
-    loader.innerHTML = `<div class="pwa-err-card">
-      <h3>经营数据加载失败</h3>
-      <p>未能读取到 <code>data.json</code>，请检查网络连接或重新运行 <code>run.py</code> 生成 PWA 数据。</p>
-    </div>`;
-    return;
-  }
-
+function mountDashboard(loaded) {
+  if (pwaBooted) return;
+  pwaBooted = true;
   DATA = loaded;
   currentKey = DATA.default_key;
   const saved = loadPwaState(DATA.latest_month);
   if (saved && saved.key && DATA.snapshots[saved.key]) {
     currentKey = saved.key;
   }
-
   init();
   setupPwaUX();
   if (saved && saved.tab && TAB_NAMES[saved.tab]) {
     switchTab(saved.tab);
   }
+  const lockEl = document.getElementById("pwa-lock-screen");
+  if (lockEl) lockEl.classList.remove("show");
+  const loader = document.getElementById("pwa-loading");
+  if (loader) {
+    loader.classList.add("hide");
+    setTimeout(() => loader.remove(), 260);
+  }
+}
+
+function showLockScreen(env, initialErr) {
+  const loader = document.getElementById("pwa-loading");
+  if (loader) loader.classList.add("hide");
+
+  const lockEl = document.getElementById("pwa-lock-screen");
+  const metaEl = document.getElementById("pwa-lock-meta");
+  const errEl = document.getElementById("pwa-lock-err");
+  const inputEl = document.getElementById("pwa-pass-input");
+  const toggleBtn = document.getElementById("pwa-pass-toggle");
+  const rememberChk = document.getElementById("pwa-remember-chk");
+  const submitBtn = document.getElementById("pwa-unlock-btn");
+
+  if (env.latest_month) {
+    metaEl.textContent = `最新数据：${env.latest_month} · AES-256 加密保护`;
+  }
+  errEl.textContent = initialErr || "";
+  lockEl.classList.add("show");
+  setTimeout(() => inputEl.focus(), 100);
+
+  toggleBtn.onclick = () => {
+    inputEl.type = inputEl.type === "password" ? "text" : "password";
+  };
+
+  document.getElementById("pwa-unlock-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const code = inputEl.value.trim();
+    if (!code) return;
+    submitBtn.disabled = true;
+    submitBtn.textContent = "正在解密...";
+    errEl.textContent = "";
+    try {
+      const plain = await decryptEnvelope(env, code);
+      if (rememberChk.checked) {
+        try { localStorage.setItem(STORAGE_PASS_KEY, code); } catch (err) {}
+      } else {
+        try { localStorage.removeItem(STORAGE_PASS_KEY); } catch (err) {}
+      }
+      mountDashboard(plain);
+    } catch (err) {
+      if (err && err.message === "INSECURE_CONTEXT") {
+        errEl.textContent = "当前非 HTTPS 环境，浏览器禁止解密，请通过 HTTPS 网址或 localhost 打开。";
+      } else {
+        errEl.textContent = "口令不正确，请重新输入。";
+        inputEl.select();
+      }
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "解锁查看报表";
+    }
+  };
+}
+
+async function bootPWA() {
+  const loader = document.getElementById("pwa-loading");
   registerServiceWorker();
 
-  loader.classList.add("hide");
-  setTimeout(() => loader.remove(), 260);
+  if (location.protocol === "file:") {
+    loader.innerHTML = `<div class="pwa-err-card">
+      <h3>请通过本地服务或 HTTPS 网址打开 PWA</h3>
+      <p>浏览器出于安全限制，不允许直接双击本地 HTML 文件加载数据与离线服务。</p>
+      <p style="margin-top:8px;">请双击项目目录中的 <strong>「启动PWA预览.command」</strong> 在本机打开，或通过 GitHub Pages 网址访问。</p>
+    </div>`;
+    return;
+  }
+
+  let rawObj = null;
+  try {
+    const res = await fetch(DATA_FILE, { cache: "no-cache" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    rawObj = await res.json();
+    try { localStorage.setItem(STORAGE_DATA_KEY, JSON.stringify(rawObj)); } catch (e) {}
+  } catch (err) {
+    try {
+      const cached = localStorage.getItem(STORAGE_DATA_KEY);
+      if (cached) rawObj = JSON.parse(cached);
+    } catch (e) {}
+  }
+
+  if (!rawObj) {
+    loader.innerHTML = `<div class="pwa-err-card">
+      <h3>经营数据加载失败</h3>
+      <p>未能读取到 <code>${DATA_FILE}</code>，请检查网络连接或重新运行 <code>run.py</code> 生成 PWA 数据。</p>
+    </div>`;
+    return;
+  }
+
+  // 加密模式：尝试使用本机记住的口令自动解锁，否则弹出锁屏
+  if (rawObj.encrypted) {
+    let savedPass = "";
+    try { savedPass = localStorage.getItem(STORAGE_PASS_KEY) || ""; } catch (e) {}
+    if (savedPass) {
+      try {
+        const plain = await decryptEnvelope(rawObj, savedPass);
+        mountDashboard(plain);
+        return;
+      } catch (err) {
+        try { localStorage.removeItem(STORAGE_PASS_KEY); } catch (e) {}
+        showLockScreen(rawObj, "报表口令已变更，请重新输入新口令。");
+        return;
+      }
+    }
+    showLockScreen(rawObj, "");
+    return;
+  }
+
+  // 明文模式：直接挂载
+  if (!rawObj.snapshots) {
+    loader.innerHTML = `<div class="pwa-err-card"><h3>数据格式异常</h3></div>`;
+    return;
+  }
+  mountDashboard(rawObj);
 }
 """

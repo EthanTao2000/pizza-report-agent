@@ -2,6 +2,7 @@
 data/
 output/
 pwa/
+.pwa_passcode
 
 # Python 虚拟环境与缓存
 .venv/

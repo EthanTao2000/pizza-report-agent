@@ -81,8 +81,9 @@ def main():
 
         if "pwa" in formats:
             out_pwa = ROOT / "pwa"
-            build_pwa(eng, latest, out_pwa, rec, default_key=f"{year}-ALL")
-            print(f"已更新 PWA  ：{out_pwa}")
+            pwa_res = build_pwa(eng, latest, out_pwa, rec, default_key=f"{year}-ALL")
+            mode = "AES-256 加密" if pwa_res.get("_pwa_encrypted") else "未加密"
+            print(f"已更新 PWA  ：{out_pwa}（{mode}）")
 
         print(
             f"{snap['period_label']}（{snap['period_range']}）｜营业额 {snap['revenue_total']:,.0f}｜"
@@ -119,8 +120,9 @@ def main():
 
     if "pwa" in formats:
         out_pwa = ROOT / "pwa"
-        build_pwa(eng, args.period, out_pwa, rec)
-        print(f"已更新 PWA  ：{out_pwa}")
+        pwa_res = build_pwa(eng, args.period, out_pwa, rec)
+        mode = "AES-256 加密" if pwa_res.get("_pwa_encrypted") else "未加密"
+        print(f"已更新 PWA  ：{out_pwa}（{mode}）")
 
     print(
         f"营业额 {res['revenue_total']:,.0f}｜毛利率 {res['gross_margin']:.1%}｜"
