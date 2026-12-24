@@ -5,6 +5,16 @@ import math
 from html import escape
 
 
+CHANNEL_COLORS = {
+    "美团外卖": "#F2B632",
+    "淘宝闪购": "#E55A24",
+    "京东": "#C9333F",
+    "堂食": "#3D9979",
+    "美团团购": "#3A7BD5",
+    "抖音团购": "#B83B7E",
+}
+
+
 def _fmt_k(v: float) -> str:
     if abs(v) >= 10000:
         return f"{v / 10000:.1f}万"
@@ -44,12 +54,13 @@ def channel_bar_svg(
         bar_h = min(11, row_h * 0.36)
         cy1 = y0 + row_h * 0.14
         cy2 = cy1 + bar_h + 2
+        ch_color = CHANNEL_COLORS.get(c["name"], "#C0392B")
         parts.append(
             f'<text x="{pad_l - 8}" y="{y0 + row_h * 0.52:.1f}" text-anchor="end" '
             f'font-size="11" font-weight="600" fill="#2C3E50">{escape(c["name"])}</text>'
         )
         parts.append(
-            f'<rect x="{pad_l}" y="{cy1:.1f}" width="{cur_w:.1f}" height="{bar_h:.1f}" rx="2" fill="#C0392B"/>'
+            f'<rect x="{pad_l}" y="{cy1:.1f}" width="{cur_w:.1f}" height="{bar_h:.1f}" rx="2" fill="{ch_color}"/>'
         )
         if prv_w:
             parts.append(

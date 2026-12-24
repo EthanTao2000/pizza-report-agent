@@ -269,6 +269,7 @@ _TEMPLATE = r"""<!DOCTYPE html>
     padding: 10px 13px; box-shadow: var(--shadow); position: relative; overflow: hidden;
   }
   .kpi-card.warn { border-color: #F5B7B1; background: linear-gradient(180deg, #FFFDFD, #FEF5F5); }
+  .kpi-card.warn .kpi-value { color: #C0392B; }
   .kpi-card::before {
     content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: transparent;
   }
@@ -971,7 +972,7 @@ function renderYearMonthlyTable(s) {
   document.getElementById("ym-title").textContent = `${s.period_label}逐月经营总表 · ${s.period_range}`;
   const a = s.alerts_cfg;
   const rows = s.trend.map(t => {
-    const fCls = (t.food_rate != null && t.food_rate > a.food_cost_rate_max) ? "txt-warn" : "";
+    const fCls = (t.food_rate != null && t.food_rate > a.food_cost_rate_max) ? "txt-danger" : "";
     const mCls = (t.net_margin != null && t.net_margin < a.net_margin_min) ? "txt-danger" : "";
     return `<tr class="row-click" onclick="setPeriod('${t.month}')">
       <td><b>${esc(t.month)}</b></td>
@@ -1157,6 +1158,17 @@ function renderTrend(s) {
   });
 }
 
+const CHANNEL_COLORS = {
+  "美团外卖": "#F2B632",
+  "淘宝闪购": "#E55A24",
+  "京东": "#C9333F",
+  "堂食": "#3D9979",
+  "美团团购": "#3A7BD5",
+  "抖音团购": "#B83B7E"
+};
+const CHANNEL_ORDER = ["美团外卖", "淘宝闪购", "京东", "堂食", "美团团购", "抖音团购"];
+const chColor = (name, group) => CHANNEL_COLORS[name] || (group === "外卖" ? "#E55A24" : "#3D9979");
+
 function renderChannels(s) {
   const isYear = s.period_type === "year";
   document.getElementById("th-ch-cur").textContent = isYear ? "年度营业额" : "本月营业额";
@@ -1165,27 +1177,42 @@ function renderChannels(s) {
 
   const din = s.groups["到店"] || 0, del = s.groups["外卖"] || 0, tot = din + del || 1;
   document.getElementById("channel-sub").textContent =
-    `到店 ¥${fmtMoney(din)} (${(din/tot*100).toFixed(0)}%) · 外卖 ¥${fmtMoney(del)} (${(del/tot*100).toFixed(0)}%)`;
+    `到店 ¥${fmtMoney(din)} (${(din/tot*100).toFixed(1)}%) · 外卖 ¥${fmtMoney(del)} (${(del/tot*100).toFixed(1)}%)`;
 
-  // 环形图
-  const r = 62, cx = 100, cy = 86, circ = 2 * Math.PI * r;
-  const delLen = circ * (del / tot), dinLen = circ * (din / tot);
+  // 多平台品牌色环形图（图一同款分段配色）
+  const ordered = [...s.channels].sort((a, b) => {
+    const ia = CHANNEL_ORDER.indexOf(a.name), ib = CHANNEL_ORDER.indexOf(b.name);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+  const r = 64, cx = 100, cy = 84, circ = 2 * Math.PI * r;
+  const activeChs = ordered.filter(c => (c.amount || 0) > 0);
+  const gap = activeChs.length > 1 ? 2.2 : 0;
+  let offset = 0;
+  const segSvg = activeChs.map(c => {
+    const frac = (c.amount || 0) / tot;
+    const rawLen = circ * frac;
+    const drawLen = Math.max(0.8, rawLen - gap);
+    const col = chColor(c.name, c.group);
+    const el = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${col}" stroke-width="20"
+              stroke-dasharray="${drawLen.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}"
+              transform="rotate(-90 ${cx} ${cy})"><title>${esc(c.name)}：¥${fmtMoney(c.amount)} (${(frac*100).toFixed(1)}%)</title></circle>`;
+    offset += rawLen;
+    return el;
+  }).join("");
+
   document.getElementById("donut-svg").innerHTML = `
     <svg viewBox="0 0 200 205" width="200" height="205">
       <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#EAECEE" stroke-width="20"/>
-      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#C0392B" stroke-width="20"
-              stroke-dasharray="${delLen.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 ${cx} ${cy})"/>
-      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#F39C12" stroke-width="20"
-              stroke-dasharray="${dinLen.toFixed(1)} ${circ.toFixed(1)}" stroke-dashoffset="${(-delLen).toFixed(1)}" transform="rotate(-90 ${cx} ${cy})"/>
-      <text x="${cx}" y="${cy-4}" text-anchor="middle" font-size="22" font-weight="800" fill="#C0392B">${Math.round(del/tot*100)}%</text>
-      <text x="${cx}" y="${cy+15}" text-anchor="middle" font-size="11" fill="#6B7280">外卖占比</text>
+      ${segSvg}
+      <text x="${cx}" y="${cy-8}" text-anchor="middle" font-size="11" fill="#6B7280">营业额</text>
+      <text x="${cx}" y="${cy+12}" text-anchor="middle" font-size="16" font-weight="800" fill="#1F2937">¥${fmtMoney(s.revenue_total)}</text>
       <g font-size="12" fill="#374151">
-        <rect x="20" y="165" width="10" height="10" rx="2" fill="#C0392B"/><text x="36" y="174">外卖 ¥${fmtMoney(del)}</text>
-        <rect x="20" y="185" width="10" height="10" rx="2" fill="#F39C12"/><text x="36" y="194">到店 ¥${fmtMoney(din)}</text>
+        <circle cx="24" cy="171" r="4.5" fill="#3D9979"/><text x="35" y="175">堂食占比 <tspan font-weight="700" fill="#1F2937">${(din/tot*100).toFixed(1)}%</tspan></text>
+        <circle cx="24" cy="191" r="4.5" fill="#E55A24"/><text x="35" y="195">外卖占比 <tspan font-weight="700" fill="#1F2937">${(del/tot*100).toFixed(1)}%</tspan></text>
       </g>
     </svg>`;
 
-  // 水平对比条
+  // 水平对比条（各平台独立品牌色）
   const items = [...s.channels].sort((a, b) => (b.amount || 0) - (a.amount || 0));
   const maxV = Math.max(...items.map(c => Math.max(c.amount || 0, c.prev_amount || 0)), 1);
   const cmpLegend = isYear
@@ -1194,14 +1221,15 @@ function renderChannels(s) {
   document.getElementById("channel-bars").innerHTML = cmpLegend + items.map(c => {
     const w1 = ((c.amount || 0) / maxV * 100).toFixed(1);
     const w2 = ((c.prev_amount || 0) / maxV * 100).toFixed(1);
+    const col = chColor(c.name, c.group);
     return `
       <div style="margin-bottom:10px;">
         <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:3px;">
-          <span><b>${esc(c.name)}</b> <span style="color:#9CA3AF;font-size:11px;">${esc(c.group)}</span></span>
+          <span style="display:inline-flex;align-items:center;gap:6px;"><i style="width:8px;height:8px;border-radius:50%;background:${col};display:inline-block;flex-shrink:0;"></i><b>${esc(c.name)}</b> <span style="color:#9CA3AF;font-size:11px;">${esc(c.group)}</span></span>
           <span><b>¥${fmtMoney(c.amount)}</b> ${fmtChg(c.mom)}</span>
         </div>
         <div style="background:#F3F4F6;border-radius:4px;height:9px;overflow:hidden;margin-bottom:2px;">
-          <div style="width:${w1}%;height:100%;background:${c.group==='外卖'?'#C0392B':'#F39C12'};border-radius:4px;"></div>
+          <div style="width:${w1}%;height:100%;background:${col};border-radius:4px;"></div>
         </div>
         ${c.prev_amount != null ? `
           <div style="background:#F9FAFB;border-radius:4px;height:5px;overflow:hidden;">
@@ -1211,9 +1239,11 @@ function renderChannels(s) {
   }).join("");
 
   // 明细表
-  const rows = s.channels.map(c => `
+  const rows = s.channels.map(c => {
+    const col = chColor(c.name, c.group);
+    return `
     <tr>
-      <td><b>${esc(c.name)}</b></td>
+      <td><span style="display:inline-flex;align-items:center;gap:7px;"><i style="width:8px;height:8px;border-radius:50%;background:${col};display:inline-block;flex-shrink:0;"></i><b>${esc(c.name)}</b></span></td>
       <td><span class="badge ${c.group==='外卖'?'badge-down':'badge-warn'}">${esc(c.group)}</span></td>
       <td class="num">¥${fmtMoney(c.amount)}</td>
       <td class="num">${fmtPct(c.share)}</td>
@@ -1221,8 +1251,8 @@ function renderChannels(s) {
       <td class="num">${c.avg != null ? "¥" + c.avg.toFixed(1) : "—"}</td>
       <td class="num">${c.prev_amount != null ? "¥" + fmtMoney(c.prev_amount) : "—"}</td>
       <td class="num">${fmtChg(c.mom)}</td>
-    </tr>
-  `).join("");
+    </tr>`;
+  }).join("");
   const k = s.kpis;
   const totalChg = isYear ? k.revenue.yoy : k.revenue.mom;
   document.getElementById("channel-tbody").innerHTML = rows + `

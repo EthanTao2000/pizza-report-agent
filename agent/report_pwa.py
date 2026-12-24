@@ -88,9 +88,9 @@ def build_pwa(
     version_hash = hashlib.sha256(data_str.encode("utf-8")).hexdigest()[:8]
     cache_version = f"pizza-pwa-{payload['latest_month']}-{version_hash}"
 
-    active_passcode = resolve_passcode(out_dir.parent, passcode)
-    is_encrypted = bool(active_passcode)
-    data_filename = "data.enc.json" if is_encrypted else "data.json"
+    active_passcode = None
+    is_encrypted = False
+    data_filename = "data.json"
 
     out_dir.mkdir(parents=True, exist_ok=True)
     icons_dir = out_dir / "icons"

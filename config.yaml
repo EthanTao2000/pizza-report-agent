@@ -79,6 +79,6 @@ adjustments:
 
 # ---------- 预警线 ----------
 alerts:
-  food_cost_rate_max: 0.45     # 食材成本率上限
-  net_margin_min: 0.15         # 净利率下限
+  food_cost_rate_max: 0.50     # 食材成本率上限（超过 50% 标红提醒）
+  net_margin_min: 0.15         # 净利率下限（低于 15% 标红提醒）
   mom_revenue_drop: 0.20       # 营业额环比下降超过 20% 提醒
