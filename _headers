@@ -1,0 +1,9 @@
+/sw.js
+  Cache-Control: no-cache, no-store, must-revalidate
+/data.json
+  Cache-Control: no-cache, must-revalidate
+/data.enc.json
+  Cache-Control: no-cache, must-revalidate
+/manifest.webmanifest
+  Content-Type: application/manifest+json; charset=utf-8
+  Cache-Control: no-cache
