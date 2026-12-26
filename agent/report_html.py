@@ -400,6 +400,43 @@ _TEMPLATE = r"""<!DOCTYPE html>
   .channel-layout { display: grid; grid-template-columns: 210px 1fr; gap: 18px; align-items: center; }
   @media (max-width: 700px) { .channel-layout { grid-template-columns: 1fr; } }
 
+  /* 平台月度趋势视图样式 */
+  .pt-head-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  }
+  .pt-head-left { flex: 1 1 280px; min-width: 0; }
+  .pt-head-mid { display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+  .pt-head-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pt-cards {
+    display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 16px;
+  }
+  @media (max-width: 1180px) { .pt-cards { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 640px) { .pt-cards { grid-template-columns: repeat(2, 1fr); } }
+  .pt-card {
+    text-align: left; background: var(--card); border: 1px solid var(--border);
+    border-radius: 11px; padding: 11px 12px; cursor: pointer; transition: all .15s;
+    box-shadow: var(--shadow);
+  }
+  .pt-card:hover { border-color: #CBD5E1; transform: translateY(-1px); }
+  .pt-card.solo { border-color: var(--brand); box-shadow: 0 0 0 2px rgba(192, 57, 43, .16); }
+  .pt-card.dim { opacity: .42; }
+  .pt-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+  .pt-card-name { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; color: var(--text); }
+  .pt-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .pt-card-val { font-size: 17px; font-weight: 800; color: var(--text); margin-top: 5px; font-variant-numeric: tabular-nums; }
+  .pt-card-sub { font-size: 11px; color: var(--muted); margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .pt-legend { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .pt-leg-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--border); background: #FAFAFB; color: var(--text);
+    padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; cursor: pointer; transition: .15s;
+  }
+  .pt-leg-btn.off { opacity: .38; background: transparent; border-color: transparent; }
+  .pt-up { color: var(--green); font-weight: 700; }
+  .pt-down { color: var(--brand); font-weight: 700; }
+  .pt-new { color: var(--blue); font-weight: 700; }
+  .pt-flat { color: var(--muted); }
+
   .footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 24px; }
 
   /* 移动端自适应：侧边栏折叠为顶部导航；小屏取消 KPI 吸顶以免遮挡内容 */
@@ -470,6 +507,10 @@ _TEMPLATE = r"""<!DOCTYPE html>
       <button class="nav-item" data-tab="expenses">
         <svg viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="16" x2="13" y2="16"/></svg>
         <span>支出明细</span>
+      </button>
+      <button class="nav-item" data-tab="platforms">
+        <svg viewBox="0 0 24 24"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+        <span>平台趋势</span>
       </button>
       <button class="nav-item" data-tab="reconcile" id="tab-reconcile" style="display:none">
         <svg viewBox="0 0 24 24"><path d="M12 3l7 4v5c0 4.5-3 8-7 9-4-1-7-4.5-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
@@ -677,7 +718,61 @@ _TEMPLATE = r"""<!DOCTYPE html>
         </div>
       </section>
 
-      <!-- 4. 手工表核对 -->
+      <!-- 4. 平台月度营业额趋势（2025 / 2026+ 跨年筛选与涨跌幅分析） -->
+      <section class="panel" id="panel-platforms">
+        <div class="card">
+          <div class="pt-head-bar">
+            <div class="pt-head-left">
+              <div class="card-title"><span class="dot"></span><span id="pt-title">各平台月度营业额趋势与涨跌幅</span></div>
+              <div class="card-sub" id="pt-sub">点击下方平台卡片可单独聚焦查看各月涨跌幅 %，悬停任意月份查看全平台精确对比</div>
+            </div>
+            <!-- 中间空白位置：年度筛选 + 一键上下切换按钮 -->
+            <div class="pt-head-mid">
+              <div class="date-switcher" title="切换统计年份">
+                <button class="step-btn" id="pt-prev-year" title="上一年" aria-label="上一年">
+                  <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+                </button>
+                <select class="month-select" id="pt-year-select" aria-label="选择年份"></select>
+                <button class="step-btn" id="pt-next-year" title="下一年" aria-label="下一年">
+                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="pt-head-right">
+              <button class="pill active" id="pt-btn-all">全部平台</button>
+              <button class="pill" id="pt-btn-pct">图上标注涨跌幅 %：开</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="pt-cards" id="pt-cards"></div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="pt-legend" id="pt-legend"></div>
+            <span class="card-sub" id="pt-focus-hint"></span>
+          </div>
+          <div class="chart-wrap" id="pt-chart-wrap" style="overflow-x:auto;">
+            <div id="pt-svg" style="min-width:680px;"></div>
+            <div class="tooltip" id="pt-tooltip"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title"><span class="dot"></span><span id="pt-tbl-title">各平台月度营业额与环比涨跌幅（%）明细表</span></div>
+            <span class="card-sub">上方为当月营业额，下方为较上月环比涨跌幅（绿涨 / 红跌；1 月自动衔接上年 12 月）</span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead><tr id="pt-tbl-head"></tr></thead>
+              <tbody id="pt-tbl-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. 手工表核对 -->
       <section class="panel" id="panel-reconcile">
         <div class="card">
           <div class="card-head">
@@ -713,11 +808,15 @@ let trendMode = "rev";
 let expCat = "全部";
 let expQuery = "";
 let recFilter = "key";
+let ptYear = "";
+let ptVisible = new Set(["美团外卖", "淘宝闪购", "京东", "堂食", "美团团购", "抖音团购"]);
+let ptShowPct = true;
 
 const TAB_NAMES = {
   overview: "经营总览",
   pl: "利润与成本",
   expenses: "支出明细",
+  platforms: "平台趋势",
   reconcile: "手工表核对"
 };
 
@@ -796,6 +895,29 @@ function init() {
   document.getElementById("exp-search").addEventListener("input", (e) => {
     expQuery = e.target.value.trim().toLowerCase();
     renderExpenses(DATA.snapshots[currentKey]);
+  });
+
+  // 初始化「平台趋势」年度筛选器与一键上下按钮
+  const ptSel = document.getElementById("pt-year-select");
+  ptSel.innerHTML = [...DATA.years].reverse().map(y =>
+    `<option value="${y.year}">${y.year}年</option>`
+  ).join("");
+  ptYear = currentKey.slice(0, 4);
+  if (!DATA.years.some(y => y.year === ptYear) && DATA.years.length) {
+    ptYear = DATA.years[DATA.years.length - 1].year;
+  }
+  ptSel.value = ptYear;
+  ptSel.addEventListener("change", (e) => { ptYear = e.target.value; renderPlatformTrend(); });
+  document.getElementById("pt-prev-year").addEventListener("click", () => stepPtYear(-1));
+  document.getElementById("pt-next-year").addEventListener("click", () => stepPtYear(1));
+  document.getElementById("pt-btn-all").addEventListener("click", () => {
+    ptVisible = new Set(CHANNEL_ORDER);
+    renderPlatformTrend();
+  });
+  document.getElementById("pt-btn-pct").addEventListener("click", () => {
+    ptShowPct = !ptShowPct;
+    document.getElementById("pt-btn-pct").textContent = `图上标注涨跌幅 %：${ptShowPct ? "开" : "关"}`;
+    renderPlatformTrend();
   });
 
   if (DATA.reconcile && DATA.reconcile.length) {
@@ -898,6 +1020,9 @@ function render() {
   renderInsightsAndAlerts(s);
   renderPL(s);
   renderExpenses(s);
+  const curYr = currentKey.slice(0, 4);
+  if (DATA.years.some(y => y.year === curYr)) ptYear = curYr;
+  renderPlatformTrend();
 }
 
 function renderKPIs(s) {
@@ -1399,6 +1524,263 @@ function renderReconcile() {
       <td class="num" style="font-weight:700;color:${d != null && Math.abs(d) >= 100 ? '#B9770E' : '#374151'}">${dTxt}</td>
     </tr>`;
   }).join("");
+}
+
+function stepPtYear(delta) {
+  const yrs = DATA.years.map(y => y.year);
+  const idx = yrs.indexOf(ptYear);
+  if (idx === -1) return;
+  const next = idx + delta;
+  if (next >= 0 && next < yrs.length) {
+    ptYear = yrs[next];
+    renderPlatformTrend();
+  }
+}
+
+function togglePtPlatform(key, solo) {
+  if (solo) {
+    if (ptVisible.size === 1 && ptVisible.has(key)) {
+      ptVisible = new Set(CHANNEL_ORDER);
+    } else {
+      ptVisible = new Set([key]);
+    }
+  } else {
+    if (ptVisible.has(key)) {
+      if (ptVisible.size > 1) ptVisible.delete(key);
+    } else {
+      ptVisible.add(key);
+    }
+  }
+  renderPlatformTrend();
+}
+
+function calcPtMom(cur, prev) {
+  if (prev == null) return { type: "flat", txt: "—" };
+  if (prev === 0 && cur > 0) return { type: "new", txt: "新上线" };
+  if (prev === 0 && cur === 0) return { type: "flat", txt: "—" };
+  const pct = (cur - prev) / prev * 100;
+  const sign = pct > 0 ? "+" : "";
+  return { type: pct > 0.05 ? "up" : (pct < -0.05 ? "down" : "flat"), txt: `${sign}${pct.toFixed(1)}%` };
+}
+
+function ptMomSpan(m) {
+  const cls = m.type === "up" ? "pt-up" : (m.type === "down" ? "pt-down" : (m.type === "new" ? "pt-new" : "pt-flat"));
+  return `<span class="${cls}">${m.txt}</span>`;
+}
+
+function renderPlatformTrend() {
+  const yrs = DATA.years.map(y => y.year);
+  if (!yrs.length) return;
+  if (!yrs.includes(ptYear)) ptYear = yrs[yrs.length - 1];
+  const yrIdx = yrs.indexOf(ptYear);
+
+  const ptSel = document.getElementById("pt-year-select");
+  if (ptSel) ptSel.value = ptYear;
+  const prevBtn = document.getElementById("pt-prev-year");
+  const nextBtn = document.getElementById("pt-next-year");
+  if (prevBtn) {
+    prevBtn.disabled = yrIdx <= 0;
+    prevBtn.title = yrIdx > 0 ? `切换到 ${yrs[yrIdx - 1]}年` : "已是最早年份";
+  }
+  if (nextBtn) {
+    nextBtn.disabled = yrIdx >= yrs.length - 1;
+    nextBtn.title = yrIdx < yrs.length - 1 ? `切换到 ${yrs[yrIdx + 1]}年` : "已是最新年份";
+  }
+
+  const yrMonths = DATA.months.filter(m => m.startsWith(ptYear + "-"));
+  if (!yrMonths.length) return;
+
+  // 构建该年各月各平台数据（同时取该年首月的前一个自然月，用于跨年 1 月环比计算）
+  const firstIdx = DATA.months.indexOf(yrMonths[0]);
+  const buildRow = (mKey) => {
+    const snap = DATA.snapshots[mKey];
+    const row = { month: mKey, total: snap ? (snap.revenue_total || 0) : 0 };
+    CHANNEL_ORDER.forEach(k => { row[k] = 0; });
+    if (snap && snap.channels) {
+      snap.channels.forEach(c => { row[c.name] = c.amount || 0; });
+    }
+    return row;
+  };
+  const prevYearDec = firstIdx > 0 ? buildRow(DATA.months[firstIdx - 1]) : null;
+  const rows = yrMonths.map(buildRow);
+
+  const mRange = yrMonths.length === 12
+    ? "1–12 月"
+    : `${parseInt(yrMonths[0].slice(5), 10)}–${parseInt(yrMonths[yrMonths.length - 1].slice(5), 10)} 月（共 ${yrMonths.length} 个月）`;
+  document.getElementById("pt-title").textContent = `${DATA.store_name} · ${ptYear} 年各平台月度营业额趋势与涨跌幅`;
+  document.getElementById("pt-sub").textContent = `数据范围：${ptYear} 年 ${mRange} · 点击平台卡片可单线聚焦并直接标注各月涨跌幅 %`;
+  document.getElementById("pt-tbl-title").textContent = `${ptYear} 年各平台月度营业额与环比涨跌幅（%）明细表`;
+  document.getElementById("pt-btn-all").classList.toggle("active", ptVisible.size === CHANNEL_ORDER.length);
+
+  // 1) 6 平台汇总卡片
+  const grandTotal = rows.reduce((a, r) => a + r.total, 0) || 1;
+  document.getElementById("pt-cards").innerHTML = CHANNEL_ORDER.map(k => {
+    const col = chColor(k);
+    const sum = rows.reduce((a, r) => a + (r[k] || 0), 0);
+    const share = (sum / grandTotal * 100).toFixed(1);
+    const peak = rows.reduce((b, r) => r[k] > b.v ? { m: r.month.slice(5), v: r[k] } : b, { m: "", v: -1 });
+    const isSolo = ptVisible.size === 1 && ptVisible.has(k);
+    const isDim = !ptVisible.has(k);
+    return `<button class="pt-card ${isSolo ? "solo" : ""} ${isDim ? "dim" : ""}" onclick="togglePtPlatform('${k}', true)">
+      <div class="pt-card-top">
+        <span class="pt-card-name"><i class="pt-dot" style="background:${col}"></i>${esc(k)}</span>
+        <span style="color:var(--muted);font-variant-numeric:tabular-nums;">${share}%</span>
+      </div>
+      <div class="pt-card-val">¥${fmtMoney(sum)}</div>
+      <div class="pt-card-sub">峰值 ${peak.m ? parseInt(peak.m, 10) + "月" : "—"} ¥${fmtMoney(Math.max(0, peak.v))}</div>
+    </button>`;
+  }).join("");
+
+  // 2) 图例切换条
+  document.getElementById("pt-legend").innerHTML = CHANNEL_ORDER.map(k => {
+    const on = ptVisible.has(k);
+    return `<button class="pt-leg-btn ${on ? "" : "off"}" onclick="togglePtPlatform('${k}', false)">
+      <i class="pt-dot" style="background:${chColor(k)}"></i>${esc(k)}
+    </button>`;
+  }).join("");
+
+  // 3) 交互折线图
+  const activePlats = CHANNEL_ORDER.filter(k => ptVisible.has(k));
+  const isSingle = activePlats.length === 1;
+  const maxRaw = Math.max(...rows.flatMap(r => activePlats.map(k => r[k] || 0)), 1000);
+  const stepUnit = maxRaw > 40000 ? 15000 : (maxRaw > 15000 ? 5000 : (maxRaw > 5000 ? 2000 : 1000));
+  const yMax = Math.ceil(maxRaw / stepUnit) * stepUnit;
+
+  const w = 940, h = 330, padL = 56, padR = 26, padT = 36, padB = 34;
+  const plotW = w - padL - padR, plotH = h - padT - padB;
+  const sx = (i) => rows.length > 1 ? padL + (plotW * i / (rows.length - 1)) : padL + plotW / 2;
+  const sy = (v) => padT + plotH - (v / yMax) * plotH;
+
+  let svg = "";
+  for (let i = 0; i <= 4; i++) {
+    const v = (yMax / 4) * i;
+    const y = sy(v);
+    svg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="${i === 0 ? "#D1D5DB" : "#EEF0F4"}" stroke-dasharray="${i === 0 ? "" : "3 3"}" />`;
+    const lbl = v >= 10000 ? (v / 10000).toFixed(v % 10000 === 0 ? 0 : 1) + "万" : Math.round(v).toLocaleString("zh-CN");
+    svg += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#6B7280">${lbl}</text>`;
+  }
+
+  if (!isSingle && ptShowPct) {
+    rows.forEach((r, i) => {
+      const prev = i > 0 ? rows[i - 1] : prevYearDec;
+      const m = calcPtMom(r.total, prev ? prev.total : null);
+      if (m.type === "up" || m.type === "down") {
+        const col = m.type === "up" ? "#1E8449" : "#C0392B";
+        svg += `<text x="${sx(i).toFixed(1)}" y="17" text-anchor="middle" font-size="10.5" font-weight="700" fill="${col}">总${m.txt}</text>`;
+      }
+    });
+  }
+
+  if (isSingle) {
+    const k = activePlats[0], col = chColor(k);
+    const areaPts = rows.map((r, i) => `${sx(i).toFixed(1)},${sy(r[k]).toFixed(1)}`).join(" ");
+    svg += `<polygon points="${sx(0).toFixed(1)},${sy(0).toFixed(1)} ${areaPts} ${sx(rows.length - 1).toFixed(1)},${sy(0).toFixed(1)}" fill="${col}" opacity="0.10" />`;
+  }
+
+  activePlats.forEach(k => {
+    const col = chColor(k);
+    const pts = rows.map((r, i) => `${sx(i).toFixed(1)},${sy(r[k]).toFixed(1)}`).join(" ");
+    svg += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="${isSingle ? 3 : 2.3}" stroke-linecap="round" stroke-linejoin="round" />`;
+    rows.forEach((r, i) => {
+      const x = sx(i), y = sy(r[k]);
+      svg += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${isSingle ? 4.8 : 3.6}" fill="${col}" stroke="#FFFFFF" stroke-width="1.6" />`;
+      if (isSingle && ptShowPct) {
+        const prev = i > 0 ? rows[i - 1] : prevYearDec;
+        const m = calcPtMom(r[k], prev ? prev[k] : null);
+        const mCol = m.type === "up" ? "#1E8449" : (m.type === "down" ? "#C0392B" : "#6B7280");
+        const valTxt = r[k] >= 10000 ? (r[k] / 10000).toFixed(2) + "万" : Math.round(r[k]).toLocaleString("zh-CN");
+        const topY = Math.max(26, y - 10);
+        svg += `<text x="${x.toFixed(1)}" y="${(topY - 12).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${mCol}">${m.txt}</text>`;
+        svg += `<text x="${x.toFixed(1)}" y="${topY.toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1F2937">¥${valTxt}</text>`;
+      }
+    });
+  });
+
+  const colW = rows.length > 1 ? plotW / (rows.length - 1) : plotW;
+  rows.forEach((r, i) => {
+    const x = sx(i);
+    svg += `<text x="${x.toFixed(1)}" y="${h - 10}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#4B5563">${parseInt(r.month.slice(5), 10)}月</text>`;
+    svg += `<line id="pt-guide-${i}" x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#9CA3AF" stroke-dasharray="3 3" opacity="0" />`;
+    svg += `<rect class="pt-hit" data-idx="${i}" x="${(x - colW / 2).toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${plotH}" fill="transparent" style="cursor:pointer;" />`;
+  });
+
+  document.getElementById("pt-svg").innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="100%" style="display:block">${svg}</svg>`;
+  document.getElementById("pt-focus-hint").textContent = isSingle
+    ? `当前聚焦：${activePlats[0]}（节点上方已标金额与环比 %，再点卡片恢复全部）`
+    : "点击平台卡片单线聚焦 · 悬停月份看全平台涨跌明细";
+
+  const wrap = document.getElementById("pt-chart-wrap");
+  const tt = document.getElementById("pt-tooltip");
+  document.querySelectorAll(".pt-hit").forEach(el => {
+    const idx = parseInt(el.dataset.idx, 10);
+    el.addEventListener("mouseenter", () => {
+      const g = document.getElementById(`pt-guide-${idx}`);
+      if (g) g.setAttribute("opacity", "0.5");
+      const r = rows[idx], prev = idx > 0 ? rows[idx - 1] : prevYearDec;
+      const totM = calcPtMom(r.total, prev ? prev.total : null);
+      const totColor = totM.type === "up" ? "#6EE7B7" : (totM.type === "down" ? "#FCA5A5" : "#D1D5DB");
+      const lines = activePlats.map(k => {
+        const m = calcPtMom(r[k], prev ? prev[k] : null);
+        const mc = m.type === "up" ? "#6EE7B7" : (m.type === "down" ? "#FCA5A5" : "#9CA3AF");
+        return `<div class="tt-row">
+          <span style="display:inline-flex;align-items:center;gap:5px;"><i style="width:7px;height:7px;border-radius:50%;background:${chColor(k)};display:inline-block;"></i>${esc(k)}</span>
+          <span><b>¥${fmtMoney(r[k])}</b> <span style="color:${mc};font-size:11px;">${m.txt}</span></span>
+        </div>`;
+      }).join("");
+      tt.innerHTML = `<div class="tt-title">${r.month} · 合计 ¥${fmtMoney(r.total)} <span style="color:${totColor}">${totM.txt}</span></div>${lines}`;
+      tt.style.display = "block";
+    });
+    el.addEventListener("mousemove", (e) => {
+      const rect = wrap.getBoundingClientRect();
+      let left = e.clientX - rect.left + wrap.scrollLeft + 14;
+      if (left + 235 > wrap.scrollWidth) left = e.clientX - rect.left + wrap.scrollLeft - 240;
+      tt.style.left = Math.max(8, left) + "px";
+      tt.style.top = Math.max(8, e.clientY - rect.top - 16) + "px";
+    });
+    el.addEventListener("mouseleave", () => {
+      const g = document.getElementById(`pt-guide-${idx}`);
+      if (g) g.setAttribute("opacity", "0");
+      tt.style.display = "none";
+    });
+  });
+
+  // 4) 营业额 & 环比涨跌幅矩阵明细表
+  document.getElementById("pt-tbl-head").innerHTML =
+    `<th>月份</th>` +
+    CHANNEL_ORDER.map(k => `<th class="num"><span style="display:inline-flex;align-items:center;gap:5px;"><i class="pt-dot" style="background:${chColor(k)}"></i>${esc(k)}</span></th>`).join("") +
+    `<th class="num">月度总计</th>`;
+
+  const bodyHtml = rows.map((r, i) => {
+    const prev = i > 0 ? rows[i - 1] : prevYearDec;
+    const tds = CHANNEL_ORDER.map(k => {
+      const m = calcPtMom(r[k], prev ? prev[k] : null);
+      return `<td class="num">
+        <div><b>${r[k] > 0 ? "¥" + fmtMoney(r[k]) : "—"}</b></div>
+        <div style="font-size:11px;">${ptMomSpan(m)}</div>
+      </td>`;
+    }).join("");
+    const totM = calcPtMom(r.total, prev ? prev.total : null);
+    return `<tr class="row-click" onclick="setPeriod('${r.month}')">
+      <td><b>${r.month}</b></td>
+      ${tds}
+      <td class="num" style="background:#FAFAFB;">
+        <div><b>¥${fmtMoney(r.total)}</b></div>
+        <div style="font-size:11px;">${ptMomSpan(totM)}</div>
+      </td>
+    </tr>`;
+  }).join("");
+
+  const sumCells = CHANNEL_ORDER.map(k => {
+    const s = rows.reduce((a, r) => a + (r[k] || 0), 0);
+    return `<td class="num"><div>¥${fmtMoney(s)}</div><div style="font-size:11px;color:#6B7280;font-weight:500;">${(s / grandTotal * 100).toFixed(1)}%</div></td>`;
+  }).join("");
+
+  document.getElementById("pt-tbl-body").innerHTML = bodyHtml + `
+    <tr class="row-strong">
+      <td>${ptYear} 合计</td>
+      ${sumCells}
+      <td class="num"><div>¥${fmtMoney(grandTotal)}</div><div style="font-size:11px;color:#6B7280;font-weight:500;">100.0%</div></td>
+    </tr>`;
 }
 
 init();
